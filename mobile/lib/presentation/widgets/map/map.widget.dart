@@ -19,25 +19,10 @@ import 'package:immich_mobile/providers/routes.provider.dart';
 import 'package:immich_mobile/utils/async_mutex.dart';
 import 'package:immich_mobile/utils/debounce.dart';
 import 'package:immich_mobile/widgets/common/immich_toast.dart';
+import 'package:immich_mobile/widgets/map/amap_map.dart';
+import 'package:immich_mobile/widgets/map/amap_privacy_gate.dart';
 import 'package:immich_mobile/widgets/map/map_theme_override.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
-
-class CustomSourceProperties implements SourceProperties {
-  final Map<String, dynamic> data;
-  const CustomSourceProperties({required this.data});
-
-  @override
-  Map<String, dynamic> toJson() {
-    return {
-      "type": "geojson",
-      "data": data,
-      // "cluster": true,
-      // "clusterRadius": 1,
-      // "clusterMinPoints": 5,
-      // "tolerance": 0.1,
-    };
-  }
-}
 
 class MapView extends ConsumerStatefulWidget {
   final LatLng? initialLocation;
@@ -50,15 +35,18 @@ class MapView extends ConsumerStatefulWidget {
 
 class _MapViewState extends ConsumerState<MapView> {
   MapLibreMapController? mapController;
+  AmapMapController? amapController;
   final _reloadMutex = AsyncMutex();
   final _debouncer = Debouncer(interval: const Duration(milliseconds: 500), maxWaitTime: const Duration(seconds: 2));
   final ValueNotifier<double> bottomSheetOffset = ValueNotifier(0.25);
   final GlobalKey _bottomSheetKey = GlobalKey();
   StreamSubscription? _eventSubscription;
+  bool _amapInitialLoadPending = false;
 
   @override
   void initState() {
     super.initState();
+    _amapInitialLoadPending = widget.initialLocation == null;
     _eventSubscription = EventStream.shared.listen<MapMarkerReloadEvent>(_onEvent);
   }
 
@@ -72,11 +60,17 @@ class _MapViewState extends ConsumerState<MapView> {
 
   void onMapCreated(MapLibreMapController controller) {
     mapController = controller;
+    amapController = null;
+  }
+
+  void onAmapCreated(AmapMapController controller) {
+    amapController = controller;
+    mapController = null;
   }
 
   void _onEvent(_) => _debouncer.run(() => setBounds(forceReload: true));
 
-  Future<void> onMapReady() async {
+  Future<void> onMapLibreReady() async {
     final controller = mapController;
     if (controller == null) {
       return;
@@ -84,35 +78,85 @@ class _MapViewState extends ConsumerState<MapView> {
 
     await controller.addSource(
       MapUtils.defaultSourceId,
-      const CustomSourceProperties(data: {'type': 'FeatureCollection', 'features': []}),
+      GeojsonSourceProperties(
+        data: const {'type': 'FeatureCollection', 'features': []},
+        cluster: Platform.isAndroid,
+        clusterRadius: 50,
+      ),
     );
 
-    if (Platform.isAndroid) {
-      await controller.addCircleLayer(
-        MapUtils.defaultSourceId,
-        MapUtils.defaultHeatMapLayerId,
-        const CircleLayerProperties(
-          circleRadius: 10,
-          circleColor: "rgba(150,86,34,0.7)",
-          circleBlur: 1.0,
-          circleOpacity: 0.7,
-          circleStrokeWidth: 0.1,
-          circleStrokeColor: "rgba(203,46,19,0.5)",
-          circleStrokeOpacity: 0.7,
-        ),
-      );
+    try {
+      if (Platform.isAndroid) {
+        await controller.addCircleLayer(
+          MapUtils.defaultSourceId,
+          MapUtils.defaultClusterCircleLayerId,
+          MapUtils.defaultClusterCircleLayerProperties,
+          filter: MapUtils.clusterFilter,
+          enableInteraction: false,
+        );
+        await controller.addSymbolLayer(
+          MapUtils.defaultSourceId,
+          MapUtils.defaultMarkerCountLayerId,
+          MapUtils.defaultMarkerCountLayerProperties,
+          filter: MapUtils.clusterFilter,
+          enableInteraction: false,
+        );
+        await controller.addCircleLayer(
+          MapUtils.defaultSourceId,
+          MapUtils.defaultUnclusteredPointLayerId,
+          MapUtils.defaultUnclusteredPointLayerProperties,
+          filter: MapUtils.unclusteredPointFilter,
+          enableInteraction: false,
+        );
+      }
+
+      if (Platform.isIOS) {
+        await controller.addHeatmapLayer(
+          MapUtils.defaultSourceId,
+          MapUtils.defaultHeatMapLayerId,
+          MapUtils.defaultHeatmapLayerProperties,
+        );
+      }
+    } finally {
+      // A native layer error must not prevent the initial GeoJSON request.
+      _debouncer.run(() => setBounds(forceReload: true));
+      controller.addListener(onMapMoved);
+    }
+  }
+
+  void onAmapReady() => unawaited(_initializeAmap());
+
+  Future<void> _initializeAmap() async {
+    if (widget.initialLocation != null) {
+      await setBounds(forceReload: true);
+      return;
     }
 
-    if (Platform.isIOS) {
-      await controller.addHeatmapLayer(
-        MapUtils.defaultSourceId,
-        MapUtils.defaultHeatMapLayerId,
-        MapUtils.defaultHeatmapLayerProperties,
-      );
-    }
+    // AMap starts at (0, 0) when no initial location is available. Loading that
+    // viewport first would produce an empty result and could race with the
+    // marker-driven camera fit. The repository's null-bounds query is the
+    // canonical way to load all located assets for this one-time bootstrap.
+    await _reloadMutex.run(() async {
+      if (!mounted || amapController == null) {
+        return;
+      }
+      final markers = await ref.read(mapMarkerProvider(null).future);
+      await reloadMarkers(markers);
+    });
 
-    _debouncer.run(() => setBounds(forceReload: true));
-    controller.addListener(onMapMoved);
+    if (!mounted || amapController == null) {
+      return;
+    }
+    _amapInitialLoadPending = false;
+    final fittedBounds = await amapController!.getVisibleRegion();
+    await setBounds(forceReload: true, boundsOverride: fittedBounds);
+  }
+
+  void onAmapCameraIdle(LatLngBounds bounds) {
+    if (_amapInitialLoadPending) {
+      return;
+    }
+    _debouncer.run(() => setBounds(boundsOverride: bounds));
   }
 
   void onMapMoved() {
@@ -123,37 +167,39 @@ class _MapViewState extends ConsumerState<MapView> {
     _debouncer.run(setBounds);
   }
 
-  Future<void> setBounds({bool forceReload = false}) async {
-    final controller = mapController;
-    if (controller == null || !mounted) {
+  Future<void> setBounds({bool forceReload = false, LatLngBounds? boundsOverride}) async {
+    if ((mapController == null && amapController == null) || !mounted) {
       return;
     }
 
-    // When the AssetViewer is open, the DriftMap route stays alive in the background.
+    // When the AssetViewer is open, the MapView route stays alive in the background.
     // If we continue to update bounds, the map-scoped timeline service gets recreated and the previous one disposed,
     // which can invalidate the TimelineService instance that was passed into AssetViewerRoute (causing "loading forever").
     if (ref.read(isAssetViewerOpenProvider)) {
       return;
     }
 
-    final bounds = await controller.getVisibleRegion();
-    unawaited(
-      _reloadMutex.run(() async {
-        if (mounted && (ref.read(mapStateProvider.notifier).setBounds(bounds) || forceReload)) {
-          final markers = await ref.read(mapMarkerProvider(bounds).future);
-          await reloadMarkers(markers);
-        }
-      }),
-    );
+    final bounds =
+        boundsOverride ??
+        (amapController != null ? await amapController!.getVisibleRegion() : await mapController!.getVisibleRegion());
+    await _reloadMutex.run(() async {
+      if (mounted && (ref.read(mapStateProvider.notifier).setBounds(bounds) || forceReload)) {
+        final markers = await ref.read(mapMarkerProvider(bounds).future);
+        await reloadMarkers(markers);
+      }
+    });
   }
 
   Future<void> reloadMarkers(Map<String, dynamic> markers) async {
-    final controller = mapController;
-    if (controller == null || !mounted) {
+    if ((mapController == null && amapController == null) || !mounted) {
       return;
     }
 
-    await controller.setGeoJsonSource(MapUtils.defaultSourceId, markers);
+    if (amapController != null) {
+      await amapController!.setGeoJson(markers);
+    } else {
+      await mapController!.setGeoJsonSource(MapUtils.defaultSourceId, markers);
+    }
   }
 
   Future<void> onZoomToLocation() async {
@@ -170,12 +216,16 @@ class _MapViewState extends ConsumerState<MapView> {
       return;
     }
 
-    final controller = mapController;
-    if (controller != null && location != null) {
-      await controller.animateCamera(
-        CameraUpdate.newLatLngZoom(LatLng(location.latitude, location.longitude), MapUtils.mapZoomToAssetLevel),
-        duration: const Duration(milliseconds: 800),
-      );
+    if (location != null) {
+      final target = LatLng(location.latitude, location.longitude);
+      if (amapController != null) {
+        await amapController!.moveCamera(target, zoom: MapUtils.mapZoomToAssetLevel);
+      } else if (mapController != null) {
+        await mapController!.animateCamera(
+          CameraUpdate.newLatLngZoom(target, MapUtils.mapZoomToAssetLevel),
+          duration: const Duration(milliseconds: 800),
+        );
+      }
     }
   }
 
@@ -188,7 +238,14 @@ class _MapViewState extends ConsumerState<MapView> {
     });
     return Stack(
       children: [
-        _Map(initialLocation: widget.initialLocation, onMapCreated: onMapCreated, onMapReady: onMapReady),
+        _Map(
+          initialLocation: widget.initialLocation,
+          onMapCreated: onMapCreated,
+          onMapLibreReady: onMapLibreReady,
+          onAmapCreated: onAmapCreated,
+          onAmapReady: onAmapReady,
+          onAmapCameraIdle: onAmapCameraIdle,
+        ),
         _DynamicBottomSheet(bottomSheetOffset: bottomSheetOffset, sheetKey: _bottomSheetKey),
         _DynamicMyLocationButton(onZoomToLocation: onZoomToLocation, bottomSheetOffset: bottomSheetOffset),
       ],
@@ -199,29 +256,57 @@ class _MapViewState extends ConsumerState<MapView> {
 class _Map extends StatelessWidget {
   final LatLng? initialLocation;
 
-  const _Map({this.initialLocation, required this.onMapCreated, required this.onMapReady});
+  const _Map({
+    this.initialLocation,
+    required this.onMapCreated,
+    required this.onMapLibreReady,
+    required this.onAmapCreated,
+    required this.onAmapReady,
+    required this.onAmapCameraIdle,
+  });
 
   final MapCreatedCallback onMapCreated;
 
-  final VoidCallback onMapReady;
+  final VoidCallback onMapLibreReady;
+  final AmapMapCreatedCallback onAmapCreated;
+  final VoidCallback onAmapReady;
+  final AmapCameraIdleCallback onAmapCameraIdle;
 
   @override
   Widget build(BuildContext context) {
     final initialLocation = this.initialLocation;
     return MapThemeOverride(
-      mapBuilder: (style) => style.widgetWhen(
-        onData: (style) => MapLibreMap(
-          initialCameraPosition: initialLocation == null
-              ? const CameraPosition(target: LatLng(0, 0), zoom: 0)
-              : CameraPosition(target: initialLocation, zoom: MapUtils.mapZoomToAssetLevel),
-          compassEnabled: false,
-          rotateGesturesEnabled: false,
-          styleString: style,
-          onMapCreated: onMapCreated,
-          onStyleLoadedCallback: onMapReady,
-          attributionButtonPosition: AttributionButtonPosition.topRight,
-          attributionButtonMargins: const Point(8, kToolbarHeight),
-        ),
+      mapBuilder: (style) => AmapPrivacyGate(
+        builder: (context, useAmap) {
+          final center = initialLocation ?? const LatLng(0, 0);
+          final zoom = initialLocation == null ? 3.0 : MapUtils.mapZoomToAssetLevel;
+          if (useAmap) {
+            return AmapMap(
+              onMapError: () => AmapPrivacyGate.useFallback(context),
+              initialCenter: center,
+              zoom: zoom,
+              autoFitMarkers: initialLocation == null,
+              darkMode: Theme.of(context).brightness == Brightness.dark,
+              onMapCreated: onAmapCreated,
+              onMapReady: onAmapReady,
+              onCameraIdle: onAmapCameraIdle,
+            );
+          }
+          return style.widgetWhen(
+            onData: (style) => MapLibreMap(
+              initialCameraPosition: initialLocation == null
+                  ? const CameraPosition(target: LatLng(0, 0), zoom: 0)
+                  : CameraPosition(target: initialLocation, zoom: MapUtils.mapZoomToAssetLevel),
+              compassEnabled: false,
+              rotateGesturesEnabled: false,
+              styleString: style,
+              onMapCreated: onMapCreated,
+              onStyleLoadedCallback: onMapLibreReady,
+              attributionButtonPosition: AttributionButtonPosition.topRight,
+              attributionButtonMargins: const Point(8, kToolbarHeight),
+            ),
+          );
+        },
       ),
     );
   }

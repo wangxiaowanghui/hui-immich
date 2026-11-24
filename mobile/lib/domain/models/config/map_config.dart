@@ -14,6 +14,7 @@ abstract class MapConfig with _$MapConfig {
     @Default(false) bool includeArchived,
     @Default(ThemeMode.system) ThemeMode themeMode,
     @Default(false) bool withPartners,
+    @Default(0) int amapPrivacyConsentVersion,
     DateTime? customFrom,
     DateTime? customTo,
   }) = _MapConfig;
@@ -25,6 +26,7 @@ abstract class MapConfig with _$MapConfig {
     bool? includeArchived,
     ThemeMode? themeMode,
     bool? withPartners,
+    int? amapPrivacyConsentVersion,
     Option<DateTime>? customFrom,
     Option<DateTime>? customTo,
   }) => MapConfig(
@@ -33,6 +35,7 @@ abstract class MapConfig with _$MapConfig {
     includeArchived: includeArchived ?? this.includeArchived,
     themeMode: themeMode ?? this.themeMode,
     withPartners: withPartners ?? this.withPartners,
+    amapPrivacyConsentVersion: amapPrivacyConsentVersion ?? this.amapPrivacyConsentVersion,
     customFrom: customFrom.patch(this.customFrom),
     customTo: customTo.patch(this.customTo),
   );
