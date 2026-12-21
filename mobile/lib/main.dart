@@ -44,6 +44,7 @@ import 'package:immich_mobile/utils/debug_print.dart';
 import 'package:immich_mobile/utils/fallback_localizations.dart';
 import 'package:immich_mobile/utils/licenses.dart';
 import 'package:immich_mobile/utils/migration.dart';
+import 'package:immich_mobile/widgets/map/amap_privacy_gate.dart';
 import 'package:immich_mobile/wm_executor.dart';
 import 'package:immich_ui/immich_ui.dart';
 import 'package:intl/date_symbol_data_local.dart';
@@ -293,13 +294,16 @@ class ImmichAppState extends ConsumerState<ImmichApp> with WidgetsBindingObserve
         themeMode: ref.watch(appConfigProvider.select((config) => config.theme.mode)),
         darkTheme: getThemeData(colorScheme: immichTheme.dark, locale: context.locale),
         theme: getThemeData(colorScheme: immichTheme.light, locale: context.locale),
-        builder: (context, child) => ImmichTranslationProvider(
-          translations: ImmichTranslations(
-            submit: context.t.submit,
-            password: context.t.password,
-            undo: context.t.undo,
+        builder: (context, child) => AmapPrivacyGate(
+          inlinePrompt: true,
+          builder: (context, _) => ImmichTranslationProvider(
+            translations: ImmichTranslations(
+              submit: context.t.submit,
+              password: context.t.password,
+              undo: context.t.undo,
+            ),
+            child: ImmichThemeProvider(colorScheme: context.colorScheme, child: child!),
           ),
-          child: ImmichThemeProvider(colorScheme: context.colorScheme, child: child!),
         ),
         routerConfig: router.config(
           deepLinkBuilder: _deepLinkBuilder,

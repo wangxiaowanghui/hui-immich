@@ -13,6 +13,53 @@ if (keystorePropertiesFile.exists()) {
   keystorePropertiesFile.withInputStream { keystoreProperties.load(it) }
 }
 
+def localProperties = new Properties()
+def localPropertiesFile = rootProject.file('local.properties')
+if (localPropertiesFile.exists()) {
+  localPropertiesFile.withInputStream { localProperties.load(it) }
+}
+// 高德 Key 只从统一凭据源读取；不回退到 local.properties 的旧副本。
+// 独立检出时可用 IMMICH_CREDENTIALS_FILE 指定同结构文件。
+def credentialsOverride = System.getenv('IMMICH_CREDENTIALS_FILE')
+def workspaceCredentialsFile = credentialsOverride ? file(credentialsOverride) :
+    file('../../../../../user_info.properties')
+def mapCredentials = [:]
+def credentialNames = [] as Set
+if (credentialsOverride && !workspaceCredentialsFile.isFile()) {
+  throw new GradleException('IMMICH_CREDENTIALS_FILE 指向的统一凭据文件不存在')
+}
+if (workspaceCredentialsFile.exists()) {
+  workspaceCredentialsFile.readLines('UTF-8').eachWithIndex { rawLine, index ->
+    def line = index == 0 ? rawLine.replaceFirst('^\uFEFF', '') : rawLine
+    if (line.trim() && !line.trim().startsWith('#') && !line.trim().startsWith('!')) {
+      def separator = line.indexOf('=')
+      if (separator < 1) {
+        throw new GradleException("统一凭据文件第 ${index + 1} 行不是有效的 key=value")
+      }
+      def name = line.substring(0, separator).trim()
+      if (!(name ==~ /[A-Za-z_][A-Za-z0-9_.-]*/) || credentialNames.contains(name)) {
+        throw new GradleException("统一凭据文件第 ${index + 1} 行存在无效或重复字段")
+      }
+      credentialNames.add(name)
+      if (name in ['AMAP_ANDROID_DEBUG_KEY', 'AMAP_ANDROID_RELEASE_KEY']) {
+        mapCredentials[name] = line.substring(separator + 1)
+      }
+    }
+  }
+  ['AMAP_ANDROID_DEBUG_KEY', 'AMAP_ANDROID_RELEASE_KEY'].each { name ->
+    if (!mapCredentials[name]?.trim()) {
+      throw new GradleException("统一凭据文件缺少非空字段：${name}")
+    }
+  }
+}
+def amapDebugKey = mapCredentials['AMAP_ANDROID_DEBUG_KEY'] ?: ''
+def amapReleaseKey = mapCredentials['AMAP_ANDROID_RELEASE_KEY'] ?: ''
+def configuredKeystorePath = System.getenv('ANDROID_KEYSTORE_PATH') ?: localProperties.getProperty('ANDROID_KEYSTORE_PATH')
+def defaultKeystoreFile = file('../key.jks')
+def workspaceKeystoreFile = file('../../../../../immich-release.jks')
+def releaseKeystoreFile = configuredKeystorePath ? file(configuredKeystorePath) :
+    (defaultKeystoreFile.exists() ? defaultKeystoreFile : workspaceKeystoreFile)
+
 android {
   compileSdk = flutter.compileSdkVersion
   ndkVersion = flutter.ndkVersion
@@ -53,7 +100,7 @@ android {
 
       keyAlias keyAliasVal ?: keystoreProperties['keyAlias']
       keyPassword keyPasswordVal ?: keystoreProperties['keyPassword']
-      storeFile file("../key.jks").exists() ? file("../key.jks") : file(keystoreProperties['storeFile'] ?: '../key.jks')
+      storeFile releaseKeystoreFile
       storePassword storePasswordVal ?: keystoreProperties['storePassword']
     }
   }
@@ -62,12 +109,16 @@ android {
     debug {
       applicationIdSuffix '.debug'
       versionNameSuffix '-DEBUG'
+      manifestPlaceholders.AMAP_API_KEY = amapDebugKey
+      buildConfigField 'boolean', 'AMAP_CONFIGURED', amapDebugKey.isEmpty() ? 'false' : 'true'
     }
 
     release {
-      def hasKeystore = file("../key.jks").exists() && file("../key.jks").length() > 0
+      def hasKeystore = releaseKeystoreFile.exists() && releaseKeystoreFile.length() > 0
       signingConfig hasKeystore ? signingConfigs.release : signingConfigs.debug
       proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+      manifestPlaceholders.AMAP_API_KEY = amapReleaseKey
+      buildConfigField 'boolean', 'AMAP_CONFIGURED', amapReleaseKey.isEmpty() ? 'false' : 'true'
 
       def prNumber = System.getenv("PR_NUMBER")
       if (prNumber) {
@@ -95,6 +146,8 @@ dependencies {
   implementation libs.guava
   implementation libs.glide
   implementation libs.kotlinx.serialization.json
+  implementation 'com.amap.api:3dmap-location-search:11.2.100_loc11.2.100_sea9.8.1'
+  testImplementation 'junit:junit:4.13.2'
 
   ksp libs.glide.ksp
   coreLibraryDesugaring libs.desugar.jdk.libs
