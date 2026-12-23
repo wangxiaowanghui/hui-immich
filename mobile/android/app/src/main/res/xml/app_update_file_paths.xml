@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+  <cache-path name="app_updates_internal" path="app_updates/" />
+  <external-cache-path name="app_updates_external" path="app_updates/" />
+</paths>

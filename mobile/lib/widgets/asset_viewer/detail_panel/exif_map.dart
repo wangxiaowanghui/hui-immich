@@ -1,11 +1,14 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:immich_mobile/domain/models/exif.model.dart';
 import 'package:immich_mobile/utils/debug_print.dart';
 import 'package:immich_mobile/widgets/map/map_thumbnail.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:url_launcher/url_launcher.dart';
+
+const MethodChannel _amapConfigChannel = MethodChannel('immich/amap_config');
 
 class ExifMap extends StatelessWidget {
   final ExifInfo exifInfo;
@@ -34,11 +37,12 @@ class ExifMap extends StatelessWidget {
 
       final double latitude = exifInfo.latitude!;
       final double longitude = exifInfo.longitude!;
+      final label = formatExifLocationLabel(exifInfo);
 
       const zoomLevel = 16;
 
       if (Platform.isAndroid) {
-        if (await _tryLaunch(buildAmapCoordinatesUri(latitude, longitude))) {
+        if (await openExternalAmap(latitude, longitude, label: label)) {
           return;
         }
         if (await _tryLaunch(buildGeoCoordinatesUri(latitude, longitude))) {
@@ -81,17 +85,40 @@ class ExifMap extends StatelessWidget {
   }
 }
 
-Uri buildAmapCoordinatesUri(double latitude, double longitude) => Uri(
-  scheme: 'androidamap',
-  host: 'viewMap',
-  queryParameters: {
-    'sourceApplication': 'Immich',
-    'poiname': '${latitude.toStringAsFixed(6)},${longitude.toStringAsFixed(6)}',
-    'lat': '$latitude',
-    'lon': '$longitude',
-    'dev': '1',
-  },
-);
+String formatExifLocationLabel(ExifInfo exifInfo) {
+  final parts = <String>[];
+  for (final raw in [exifInfo.city, exifInfo.state, exifInfo.country]) {
+    final value = raw?.trim();
+    if (value != null && value.isNotEmpty && !parts.contains(value)) {
+      parts.add(value);
+    }
+  }
+  if (parts.isNotEmpty) {
+    return parts.join(', ');
+  }
+  final latitude = exifInfo.latitude;
+  final longitude = exifInfo.longitude;
+  if (latitude != null && longitude != null) {
+    return '${latitude.toStringAsFixed(6)},${longitude.toStringAsFixed(6)}';
+  }
+  return '';
+}
+
+/// Opens the AMap Android app via native Intent so `androidamap://viewMap`
+/// keeps its case-sensitive host and carries GCJ-02 coordinates.
+Future<bool> openExternalAmap(double latitude, double longitude, {String? label}) async {
+  try {
+    final launched = await _amapConfigChannel.invokeMethod<bool>('openExternalMap', {
+      'latitude': latitude,
+      'longitude': longitude,
+      'label': label,
+    });
+    return launched ?? false;
+  } catch (error) {
+    dPrint(() => 'Cannot open AMap via native intent ($error)');
+    return false;
+  }
+}
 
 Uri buildGeoCoordinatesUri(double latitude, double longitude) =>
     Uri.parse('geo:$latitude,$longitude?z=16&q=$latitude,$longitude');

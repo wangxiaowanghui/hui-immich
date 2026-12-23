@@ -24,6 +24,7 @@ import app.alextran.immich.permission.PermissionApiImpl
 import app.alextran.immich.sync.NativeSyncApi
 import app.alextran.immich.sync.NativeSyncApiImpl26
 import app.alextran.immich.sync.NativeSyncApiImpl30
+import app.alextran.immich.update.AppUpdatePlugin
 import app.alextran.immich.viewintent.ViewIntentPlugin
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -47,6 +48,7 @@ class MainActivity : FlutterFragmentActivity() {
 
       val messenger = flutterEngine.dartExecutor.binaryMessenger
       AmapMapPlugin.register(ctx, flutterEngine)
+      AppUpdatePlugin.register(ctx, flutterEngine)
       val backgroundEngineLockImpl = BackgroundEngineLock(ctx)
       BackgroundWorkerLockApi.setUp(messenger, backgroundEngineLockImpl)
       val nativeSyncApiImpl =
